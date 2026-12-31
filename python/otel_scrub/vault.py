@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import base64
 import hashlib
 import hmac
@@ -76,11 +78,18 @@ _PATTERNS: list[tuple[str, str, re.Pattern[str], Callable[[str], bool] | None]] 
     ("PII", "PHONE", re.compile(r"(?:\+\d{1,3}[\s.-])?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b"), None),
 ]
 
+_IPV4_SPEC = (
+    "PII",
+    "IPV4",
+    re.compile(r"\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b"),
+    None,
+)
 _PLACEHOLDER_RE = re.compile(r"<<(?:PII|SECRET):[A-Z0-9_]+_\d+>>")
 
 
 class ScrubVault:
-    def __init__(self, *, key: bytes | None = None) -> None:
+    def __init__(self, *, key: bytes | None = None, include_ip_addresses: bool = False) -> None:
+        self._include_ips = include_ip_addresses
         if key is not None and len(key) != 32:
             raise ValueError("ScrubVault key must be 32 bytes.")
         self._key = bytes(key) if key is not None else os.urandom(32)
@@ -108,9 +117,12 @@ class ScrubVault:
         if not text:
             return text
         out = text
-        for prefix, cat, pattern, validator in _PATTERNS:
+        specs = [*_PATTERNS, _IPV4_SPEC] if self._include_ips else _PATTERNS
+        for prefix, cat, pattern, validator in specs:
             def _repl(m: re.Match[str], p: str = prefix, c: str = cat, v: Any = validator) -> str:
                 s = m.group(0)
+                if s.startswith("<<") and s.endswith(">>"):
+                    return s
                 if v is not None and not v(s):
                     return s
                 return self._assign(p, c, s)
@@ -223,3 +235,61 @@ class StreamingRehydrator:
         out = self._vault.rehydrate_text(self._buf)
         self._buf = ""
         return out
+
+
+class OtelScrubSpanProcessor:
+    """Drop-in OpenTelemetry SpanProcessor scrubbing span attributes and events in-place."""
+
+    def __init__(self, vault: ScrubVault, delegate: Any | None = None) -> None:
+        self.vault = vault
+        self.delegate = delegate
+
+    def _scrub_span(self, span: Any) -> None:
+        attrs = getattr(span, "_attributes", None) or getattr(span, "attributes", None)
+        if isinstance(attrs, dict):
+            for k in list(attrs.keys()):
+                attrs[k] = self.vault.scrub_value(attrs[k])
+        events = getattr(span, "_events", None) or getattr(span, "events", None)
+        if isinstance(events, (list, tuple)):
+            for ev in events:
+                ev_attrs = getattr(ev, "_attributes", None) or getattr(ev, "attributes", None)
+                if isinstance(ev_attrs, dict):
+                    for k in list(ev_attrs.keys()):
+                        ev_attrs[k] = self.vault.scrub_value(ev_attrs[k])
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        self._scrub_span(span)
+        if self.delegate is not None and hasattr(self.delegate, "on_start"):
+            self.delegate.on_start(span, parent_context)
+
+    def on_end(self, span: Any) -> None:
+        self._scrub_span(span)
+        if self.delegate is not None and hasattr(self.delegate, "on_end"):
+            self.delegate.on_end(span)
+
+    def shutdown(self) -> None:
+        if self.delegate is not None and hasattr(self.delegate, "shutdown"):
+            self.delegate.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        if self.delegate is not None and hasattr(self.delegate, "force_flush"):
+            return bool(self.delegate.force_flush(timeout_millis))
+        return True
+
+
+class OtelScrubLoggingFilter(logging.Filter):
+    """Standard-library logging.Filter scrubbing LogRecord msg and args before emission."""
+
+    def __init__(self, vault: ScrubVault, name: str = "") -> None:
+        super().__init__(name)
+        self.vault = vault
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = self.vault.scrub_text(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(self.vault.scrub_value(a) for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: self.vault.scrub_value(v) for k, v in record.args.items()}
+        return True

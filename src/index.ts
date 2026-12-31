@@ -321,3 +321,101 @@ export class StreamingRehydrator {
     return rem;
   }
 }
+
+export interface MutableOtelSpanLike {
+  attributes?: Record<string, unknown>;
+  events?: Array<{ name: string; attributes?: Record<string, unknown> }>;
+}
+
+export interface OtelSpanProcessorDelegate {
+  onStart?: (span: MutableOtelSpanLike, parentContext?: unknown) => void;
+  onEnd: (span: MutableOtelSpanLike) => void;
+  shutdown: () => Promise<void>;
+  forceFlush: () => Promise<void>;
+}
+
+export class OtelScrubSpanProcessor {
+  private readonly vault: ScrubVault;
+  private readonly delegate?: OtelSpanProcessorDelegate;
+
+  constructor(vault: ScrubVault, delegate?: OtelSpanProcessorDelegate) {
+    this.vault = vault;
+    this.delegate = delegate;
+  }
+
+  onStart(span: MutableOtelSpanLike, parentContext?: unknown): void {
+    this.scrubSpanInPlace(span);
+    this.delegate?.onStart?.(span, parentContext);
+  }
+
+  onEnd(span: MutableOtelSpanLike): void {
+    this.scrubSpanInPlace(span);
+    this.delegate?.onEnd(span);
+  }
+
+  private scrubSpanInPlace(span: MutableOtelSpanLike): void {
+    if (span.attributes && typeof span.attributes === 'object') {
+      for (const [k, v] of Object.entries(span.attributes)) {
+        span.attributes[k] = this.vault.scrubValue(v);
+      }
+    }
+    if (Array.isArray(span.events)) {
+      for (const ev of span.events) {
+        if (ev.attributes && typeof ev.attributes === 'object') {
+          for (const [k, v] of Object.entries(ev.attributes)) {
+            ev.attributes[k] = this.vault.scrubValue(v);
+          }
+        }
+      }
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    await this.delegate?.shutdown();
+  }
+
+  async forceFlush(): Promise<void> {
+    await this.delegate?.forceFlush();
+  }
+}
+
+export interface MutableOtelLogRecordLike {
+  body?: unknown;
+  attributes?: Record<string, unknown>;
+}
+
+export interface OtelLogProcessorDelegate {
+  onEmit: (logRecord: MutableOtelLogRecordLike, context?: unknown) => void;
+  shutdown: () => Promise<void>;
+  forceFlush: () => Promise<void>;
+}
+
+export class OtelScrubLogRecordProcessor {
+  private readonly vault: ScrubVault;
+  private readonly delegate?: OtelLogProcessorDelegate;
+
+  constructor(vault: ScrubVault, delegate?: OtelLogProcessorDelegate) {
+    this.vault = vault;
+    this.delegate = delegate;
+  }
+
+  onEmit(logRecord: MutableOtelLogRecordLike, context?: unknown): void {
+    if (logRecord.body !== undefined) {
+      logRecord.body = this.vault.scrubValue(logRecord.body);
+    }
+    if (logRecord.attributes && typeof logRecord.attributes === 'object') {
+      for (const [k, v] of Object.entries(logRecord.attributes)) {
+        logRecord.attributes[k] = this.vault.scrubValue(v);
+      }
+    }
+    this.delegate?.onEmit(logRecord, context);
+  }
+
+  async shutdown(): Promise<void> {
+    await this.delegate?.shutdown();
+  }
+
+  async forceFlush(): Promise<void> {
+    await this.delegate?.forceFlush();
+  }
+}
