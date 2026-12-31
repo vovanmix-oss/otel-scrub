@@ -1,0 +1,55 @@
+{
+  "name": "otel-scrub",
+  "version": "0.1.0",
+  "description": "Zero-dependency deterministic, reversible AES-256-GCM vault-backed PII and secret scrubber for unstructured LLM prompts, MCP JSON-RPC payloads, and OpenTelemetry gen_ai.* traces with streaming SSE token rehydration.",
+  "license": "MIT",
+  "author": "vovanmix",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/tests/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vovanmix-oss/otel-scrub.git"
+  },
+  "homepage": "https://github.com/vovanmix-oss/otel-scrub#readme",
+  "bugs": {
+    "url": "https://github.com/vovanmix-oss/otel-scrub/issues"
+  },
+  "keywords": [
+    "pii",
+    "redaction",
+    "opentelemetry",
+    "otel",
+    "mcp",
+    "llm",
+    "privacy",
+    "secret-detection",
+    "reversible-anonymization",
+    "aes-256-gcm"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}

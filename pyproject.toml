@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "otel-scrub"
+version = "0.1.0"
+description = "Zero-dependency deterministic, reversible AES-256-GCM vault-backed PII and secret scrubber for LLM prompts, MCP payloads, and OpenTelemetry gen_ai.* traces."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "vovanmix" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["pii", "redaction", "opentelemetry", "mcp", "llm", "privacy", "anonymization"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/vovanmix-oss/otel-scrub"
+Repository = "https://github.com/vovanmix-oss/otel-scrub"
+Issues = "https://github.com/vovanmix-oss/otel-scrub/issues"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.setuptools.package-data]
+otel_scrub = ["py.typed"]

@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+from typing import Any, Callable
+
+from .aes_gcm import aes256_gcm_decrypt, aes256_gcm_encrypt
+
+
+def is_valid_luhn(raw: str) -> bool:
+    digits = re.sub(r"[\s-]", "", raw)
+    if not re.fullmatch(r"\d{13,19}", digits) or len(set(digits)) == 1:
+        return False
+    total = 0
+    alt = False
+    for ch in reversed(digits):
+        n = ord(ch) - 48
+        if alt:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+        alt = not alt
+    return total % 10 == 0
+
+
+def is_valid_us_ssn(raw: str) -> bool:
+    m = re.fullmatch(r"(\d{3})-(\d{2})-(\d{4})", raw)
+    if not m:
+        return False
+    area, group, serial = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return area not in (0, 666) and area < 900 and group != 0 and serial != 0
+
+
+_PATTERNS: list[tuple[str, str, re.Pattern[str], Callable[[str], bool] | None]] = [
+    (
+        "SECRET",
+        "PRIVATE_KEY",
+        re.compile(
+            r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
+        ),
+        None,
+    ),
+    (
+        "SECRET",
+        "API_KEY",
+        re.compile(
+            r"\b(?:sk-ant-api03-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,})\b"
+        ),
+        None,
+    ),
+    (
+        "SECRET",
+        "JWT",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b"),
+        None,
+    ),
+    (
+        "SECRET",
+        "BEARER",
+        re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b", re.IGNORECASE),
+        None,
+    ),
+    (
+        "PII",
+        "EMAIL",
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b"),
+        None,
+    ),
+    ("PII", "SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), is_valid_us_ssn),
+    ("PII", "CARD", re.compile(r"\b(?:\d[ -]*?){13,19}\b"), lambda s: is_valid_luhn(s.strip())),
+    ("PII", "PHONE", re.compile(r"(?:\+\d{1,3}[\s.-])?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b"), None),
+]
+
+_PLACEHOLDER_RE = re.compile(r"<<(?:PII|SECRET):[A-Z0-9_]+_\d+>>")
+
+
+class ScrubVault:
+    def __init__(self, *, key: bytes | None = None) -> None:
+        if key is not None and len(key) != 32:
+            raise ValueError("ScrubVault key must be 32 bytes.")
+        self._key = bytes(key) if key is not None else os.urandom(32)
+        self._hmac_to_token: dict[str, str] = {}
+        self._token_to_raw: dict[str, str] = {}
+        self._counters: dict[str, int] = {}
+
+    @property
+    def key(self) -> bytes:
+        return self._key
+
+    def _assign(self, prefix: str, category: str, raw_val: str) -> str:
+        digest = hmac.new(self._key, f"{category}\0{raw_val}".encode("utf-8"), hashlib.sha256).hexdigest()
+        existing = self._hmac_to_token.get(digest)
+        if existing:
+            return existing
+        idx = self._counters.get(category, 0) + 1
+        self._counters[category] = idx
+        tok = f"<<{prefix}:{category}_{idx}>>"
+        self._hmac_to_token[digest] = tok
+        self._token_to_raw[tok] = raw_val
+        return tok
+
+    def scrub_text(self, text: str) -> str:
+        if not text:
+            return text
+        out = text
+        for prefix, cat, pattern, validator in _PATTERNS:
+            def _repl(m: re.Match[str], p: str = prefix, c: str = cat, v: Any = validator) -> str:
+                s = m.group(0)
+                if v is not None and not v(s):
+                    return s
+                return self._assign(p, c, s)
+
+            out = pattern.sub(_repl, out)
+        return out
+
+    def rehydrate_text(self, text: str) -> str:
+        if not text or "<<" not in text:
+            return text
+        return _PLACEHOLDER_RE.sub(lambda m: self._token_to_raw.get(m.group(0), m.group(0)), text)
+
+    def scrub_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.scrub_text(value)
+        if isinstance(value, list):
+            return [self.scrub_value(x) for x in value]
+        if isinstance(value, dict):
+            return {k: self.scrub_value(v) for k, v in value.items()}
+        return value
+
+    def rehydrate_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.rehydrate_text(value)
+        if isinstance(value, list):
+            return [self.rehydrate_value(x) for x in value]
+        if isinstance(value, dict):
+            return {k: self.rehydrate_value(v) for k, v in value.items()}
+        return value
+
+    def export_encrypted(self) -> dict[str, Any]:
+        iv = os.urandom(12)
+        payload = json.dumps(
+            {
+                "entries": list(self._token_to_raw.items()),
+                "counters": list(self._counters.items()),
+            }
+        ).encode("utf-8")
+        ct, tag = aes256_gcm_encrypt(self._key, iv, payload)
+        return {
+            "v": 1,
+            "alg": "AES-256-GCM",
+            "iv": base64.b64encode(iv).decode("ascii"),
+            "tag": base64.b64encode(tag).decode("ascii"),
+            "ciphertext": base64.b64encode(ct).decode("ascii"),
+        }
+
+    @classmethod
+    def import_encrypted(cls, envelope: dict[str, Any], key: bytes) -> ScrubVault:
+        if envelope.get("v") != 1 or envelope.get("alg") != "AES-256-GCM":
+            raise ValueError("Unsupported vault envelope.")
+        iv = base64.b64decode(envelope["iv"])
+        tag = base64.b64decode(envelope["tag"])
+        ct = base64.b64decode(envelope["ciphertext"])
+        raw_json = aes256_gcm_decrypt(key, iv, ct, tag).decode("utf-8")
+        parsed = json.loads(raw_json)
+        vault = cls(key=key)
+        for cat, cnt in parsed["counters"]:
+            vault._counters[str(cat)] = int(cnt)
+        for tok, raw_val in parsed["entries"]:
+            vault._token_to_raw[tok] = raw_val
+            m = re.fullmatch(r"<<(?:PII|SECRET):([A-Z0-9_]+)_\d+>>", tok)
+            if m:
+                digest = hmac.new(key, f"{m.group(1)}\0{raw_val}".encode("utf-8"), hashlib.sha256).hexdigest()
+                vault._hmac_to_token[digest] = tok
+        return vault
+
+    def create_streaming_rehydrator(self) -> StreamingRehydrator:
+        return StreamingRehydrator(self)
+
+
+class StreamingRehydrator:
+    MAX_TOKEN_LEN = 48
+
+    def __init__(self, vault: ScrubVault) -> None:
+        self._vault = vault
+        self._buf = ""
+
+    def push(self, chunk: str) -> str:
+        self._buf += chunk
+        emitted: list[str] = []
+        while self._buf:
+            idx = self._buf.find("<")
+            if idx == -1:
+                emitted.append(self._buf)
+                self._buf = ""
+                break
+            if idx > 0:
+                emitted.append(self._buf[:idx])
+                self._buf = self._buf[idx:]
+            if len(self._buf) == 1:
+                break
+            if not self._buf.startswith("<<"):
+                emitted.append("<")
+                self._buf = self._buf[1:]
+                continue
+            close_idx = self._buf.find(">>", 2)
+            if close_idx == -1:
+                if len(self._buf) > self.MAX_TOKEN_LEN:
+                    emitted.append("<<")
+                    self._buf = self._buf[2:]
+                    continue
+                break
+            candidate = self._buf[: close_idx + 2]
+            emitted.append(self._vault.rehydrate_text(candidate))
+            self._buf = self._buf[close_idx + 2 :]
+        return "".join(emitted)
+
+    def flush(self) -> str:
+        out = self._vault.rehydrate_text(self._buf)
+        self._buf = ""
+        return out
