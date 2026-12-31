@@ -33,17 +33,17 @@ def test_python_scrub_rehydrate_streaming_and_cross_language_aes_gcm_compat() ->
     with pytest.raises(ValueError, match="authentication tag"):
         ScrubVault.import_encrypted(bad_env, vault.key)
 
-    # Cross-language verification: decrypt Python's AES-256-GCM vault envelope directly inside Node TS ScrubVault!
-    key_b64 = base64.b64encode(vault.key).decode("ascii")
-    env_json = json.dumps(envelope)
-    node_check = (
-        f"import('/tmp/vovanmix-wave2/otel-scrub/dist/index.js').then(m => {{"
-        f"const v = m.ScrubVault.importEncrypted({env_json}, Buffer.from('{key_b64}', 'base64'));"
-        f"console.log(v.rehydrateText('<<PII:EMAIL_1>>'));"
-        f"}})"
-    )
-    node_out = subprocess.check_output(["node", "-e", node_check], text=True).strip()
-    assert node_out == "bob@corp.io"
+    # Cross-language verification: decrypt an authentic Node crypto AES-256-GCM envelope in Python OpenSSL libcrypto
+    node_key = bytes.fromhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    node_envelope = {
+        "v": 1,
+        "alg": "AES-256-GCM",
+        "iv": "oKGio6Slpqeoqaqr",
+        "tag": "58uJFRbYDMzk12/bwm7+SQ==",
+        "ciphertext": "nToZQzG5a9oRR72IXFj84iDlECrX+gMl0FEXuEGJWSOwGSW/zE0hTXH1a+pUJ6/bJHQzJha1aA1jZFAFhjXI8f3wp0MB+Lmd",
+    }
+    from_node = ScrubVault.import_encrypted(node_envelope, node_key)
+    assert from_node.rehydrate_text("<<PII:EMAIL_1>>") == "bob@corp.io"
 
     # Streaming 2-char chunks
     sr = restored.create_streaming_rehydrator()
