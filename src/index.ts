@@ -70,7 +70,7 @@ const PATTERNS: readonly PatternSpec[] = [
   {
     category: 'API_KEY',
     prefix: 'SECRET',
-    regex: /\b(?:sk-ant-api03-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,})\b/g,
+    regex: /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,})\b/g,
   },
   {
     category: 'JWT',
@@ -239,7 +239,6 @@ export class ScrubVault {
   }
 
   scanText(input: string): Array<{ category: EntityCategory; prefix: 'SECRET' | 'PII'; placeholder: string; count: number }> {
-    const before = new Map<string, number>();
     const scrubbed = this.scrubText(input);
     const counts = new Map<string, number>();
     PLACEHOLDER_RE.lastIndex = 0;
@@ -247,7 +246,6 @@ export class ScrubVault {
     while ((m = PLACEHOLDER_RE.exec(scrubbed)) !== null) {
       counts.set(m[0], (counts.get(m[0]) ?? 0) + 1);
     }
-    void before;
     const findings: Array<{ category: EntityCategory; prefix: 'SECRET' | 'PII'; placeholder: string; count: number }> = [];
     for (const [placeholder, count] of counts) {
       const parsed = /^<<(SECRET|PII):([A-Z0-9_]+)_\d+>>$/.exec(placeholder);
@@ -285,10 +283,19 @@ export class ScrubVault {
     if (envelope.v !== 1 || envelope.alg !== 'AES-256-GCM') {
       throw new Error('Unsupported vault envelope version or algorithm.');
     }
+    if (key.length !== 32) {
+      throw new Error('ScrubVault key must be exactly 32 bytes for AES-256-GCM.');
+    }
     const iv = Buffer.from(envelope.iv, 'base64');
     const tag = Buffer.from(envelope.tag, 'base64');
+    if (iv.length !== 12) {
+      throw new Error(`Invalid AES-256-GCM IV length: expected 12 bytes, got ${iv.length}.`);
+    }
+    if (tag.length !== 16) {
+      throw new Error(`Invalid AES-256-GCM auth tag length: expected 16 bytes, got ${tag.length}.`);
+    }
     const ct = Buffer.from(envelope.ciphertext, 'base64');
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(tag);
     const json = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
     const parsed = JSON.parse(json) as {

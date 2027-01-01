@@ -51,7 +51,7 @@ _PATTERNS: list[tuple[str, str, re.Pattern[str], Callable[[str], bool] | None]] 
         "SECRET",
         "API_KEY",
         re.compile(
-            r"\b(?:sk-ant-api03-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,})\b"
+            r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[A-Za-z0-9]{20,}|rk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{32,})\b"
         ),
         None,
     ),
@@ -184,8 +184,14 @@ class ScrubVault:
     def import_encrypted(cls, envelope: dict[str, Any], key: bytes) -> ScrubVault:
         if envelope.get("v") != 1 or envelope.get("alg") != "AES-256-GCM":
             raise ValueError("Unsupported vault envelope.")
+        if len(key) != 32:
+            raise ValueError("ScrubVault key must be 32 bytes.")
         iv = base64.b64decode(envelope["iv"])
         tag = base64.b64decode(envelope["tag"])
+        if len(iv) != 12:
+            raise ValueError(f"Invalid AES-256-GCM IV length: expected 12 bytes, got {len(iv)}.")
+        if len(tag) != 16:
+            raise ValueError(f"Invalid AES-256-GCM auth tag length: expected 16 bytes, got {len(tag)}.")
         ct = base64.b64decode(envelope["ciphertext"])
         raw_json = aes256_gcm_decrypt(key, iv, ct, tag).decode("utf-8")
         parsed = json.loads(raw_json)
