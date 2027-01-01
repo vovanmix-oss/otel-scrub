@@ -74,7 +74,7 @@ _PATTERNS: list[tuple[str, str, re.Pattern[str], Callable[[str], bool] | None]] 
         None,
     ),
     ("PII", "SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), is_valid_us_ssn),
-    ("PII", "CARD", re.compile(r"\b(?:\d[ -]*?){13,19}\b"), lambda s: is_valid_luhn(s.strip())),
+    ("PII", "CARD", re.compile(r"\b\d(?:[ -]?\d){12,18}\b"), lambda s: is_valid_luhn(s.strip())),
     ("PII", "PHONE", re.compile(r"(?:\+\d{1,3}[\s.-])?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b"), None),
 ]
 
@@ -135,23 +135,33 @@ class ScrubVault:
             return text
         return _PLACEHOLDER_RE.sub(lambda m: self._token_to_raw.get(m.group(0), m.group(0)), text)
 
-    def scrub_value(self, value: Any) -> Any:
+    def _transform_value(self, value: Any, mode: str, seen: dict[int, Any]) -> Any:
         if isinstance(value, str):
-            return self.scrub_text(value)
+            return self.scrub_text(value) if mode == "scrub" else self.rehydrate_text(value)
+        obj_id = id(value)
+        if obj_id in seen:
+            return seen[obj_id]
         if isinstance(value, list):
-            return [self.scrub_value(x) for x in value]
+            out_list: list[Any] = []
+            seen[obj_id] = out_list
+            for item in value:
+                out_list.append(self._transform_value(item, mode, seen))
+            return out_list
+        if isinstance(value, tuple):
+            return tuple(self._transform_value(item, mode, seen) for item in value)
         if isinstance(value, dict):
-            return {k: self.scrub_value(v) for k, v in value.items()}
+            out_dict: dict[Any, Any] = {}
+            seen[obj_id] = out_dict
+            for k, v in value.items():
+                out_dict[k] = self._transform_value(v, mode, seen)
+            return out_dict
         return value
 
+    def scrub_value(self, value: Any) -> Any:
+        return self._transform_value(value, "scrub", {})
+
     def rehydrate_value(self, value: Any) -> Any:
-        if isinstance(value, str):
-            return self.rehydrate_text(value)
-        if isinstance(value, list):
-            return [self.rehydrate_value(x) for x in value]
-        if isinstance(value, dict):
-            return {k: self.rehydrate_value(v) for k, v in value.items()}
-        return value
+        return self._transform_value(value, "rehydrate", {})
 
     def export_encrypted(self) -> dict[str, Any]:
         iv = os.urandom(12)

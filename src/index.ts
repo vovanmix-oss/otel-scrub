@@ -96,7 +96,7 @@ const PATTERNS: readonly PatternSpec[] = [
   {
     category: 'CARD',
     prefix: 'PII',
-    regex: /\b(?:\d[ -]*?){13,19}\b/g,
+    regex: /\b\d(?:[ -]?\d){12,18}\b/g,
     validate: (s) => isValidLuhn(s.trim()),
   },
   {
@@ -172,38 +172,95 @@ export class ScrubVault {
     return scrubbed.replace(PLACEHOLDER_RE, (tok) => this.tokenToRaw.get(tok) ?? tok);
   }
 
-  scrubValue<T>(value: T): T {
+  private transformValue<T>(value: T, mode: 'scrub' | 'rehydrate', seen: WeakMap<object, unknown>): T {
     if (typeof value === 'string') {
-      return this.scrubText(value) as unknown as T;
+      return (mode === 'scrub' ? this.scrubText(value) : this.rehydrateText(value)) as unknown as T;
+    }
+    if (value === null || typeof value !== 'object') {
+      return value;
+    }
+    if (seen.has(value as object)) {
+      return seen.get(value as object) as T;
+    }
+    if (value instanceof Date) {
+      return new Date(value.getTime()) as unknown as T;
+    }
+    if (value instanceof RegExp) {
+      return new RegExp(value.source, value.flags) as unknown as T;
+    }
+    if (value instanceof URL) {
+      const nextUrl = mode === 'scrub' ? this.scrubText(value.toString()) : this.rehydrateText(value.toString());
+      try {
+        return new URL(nextUrl) as unknown as T;
+      } catch {
+        return nextUrl as unknown as T;
+      }
+    }
+    if (Buffer.isBuffer(value)) {
+      return Buffer.from(value) as unknown as T;
+    }
+    if (ArrayBuffer.isView(value)) {
+      return value;
+    }
+    if (value instanceof Error) {
+      const cloned = new Error(mode === 'scrub' ? this.scrubText(value.message) : this.rehydrateText(value.message));
+      cloned.name = value.name;
+      if (typeof value.stack === 'string') {
+        cloned.stack = mode === 'scrub' ? this.scrubText(value.stack) : this.rehydrateText(value.stack);
+      }
+      seen.set(value, cloned);
+      for (const [k, v] of Object.entries(value as unknown as Record<string, unknown>)) {
+        (cloned as unknown as Record<string, unknown>)[k] = this.transformValue(v, mode, seen);
+      }
+      return cloned as unknown as T;
     }
     if (Array.isArray(value)) {
-      return value.map((item) => this.scrubValue(item)) as unknown as T;
-    }
-    if (value !== null && typeof value === 'object') {
-      const copy: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        copy[k] = this.scrubValue(v);
+      const arr: unknown[] = [];
+      seen.set(value, arr);
+      for (const item of value) {
+        arr.push(this.transformValue(item, mode, seen));
       }
-      return copy as T;
+      return arr as unknown as T;
     }
-    return value;
+    const copy: Record<string, unknown> = {};
+    seen.set(value as object, copy);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      copy[k] = this.transformValue(v, mode, seen);
+    }
+    return copy as T;
+  }
+
+  scrubValue<T>(value: T): T {
+    return this.transformValue(value, 'scrub', new WeakMap());
   }
 
   rehydrateValue<T>(value: T): T {
-    if (typeof value === 'string') {
-      return this.rehydrateText(value) as unknown as T;
+    return this.transformValue(value, 'rehydrate', new WeakMap());
+  }
+
+  scanText(input: string): Array<{ category: EntityCategory; prefix: 'SECRET' | 'PII'; placeholder: string; count: number }> {
+    const before = new Map<string, number>();
+    const scrubbed = this.scrubText(input);
+    const counts = new Map<string, number>();
+    PLACEHOLDER_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = PLACEHOLDER_RE.exec(scrubbed)) !== null) {
+      counts.set(m[0], (counts.get(m[0]) ?? 0) + 1);
     }
-    if (Array.isArray(value)) {
-      return value.map((item) => this.rehydrateValue(item)) as unknown as T;
-    }
-    if (value !== null && typeof value === 'object') {
-      const copy: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        copy[k] = this.rehydrateValue(v);
+    void before;
+    const findings: Array<{ category: EntityCategory; prefix: 'SECRET' | 'PII'; placeholder: string; count: number }> = [];
+    for (const [placeholder, count] of counts) {
+      const parsed = /^<<(SECRET|PII):([A-Z0-9_]+)_\d+>>$/.exec(placeholder);
+      if (parsed) {
+        findings.push({
+          prefix: parsed[1] as 'SECRET' | 'PII',
+          category: parsed[2] as EntityCategory,
+          placeholder,
+          count,
+        });
       }
-      return copy as T;
     }
-    return value;
+    return findings;
   }
 
   exportEncrypted(): EncryptedVaultEnvelope {
@@ -323,8 +380,10 @@ export class StreamingRehydrator {
 }
 
 export interface MutableOtelSpanLike {
+  name?: string;
+  status?: { code?: number; message?: string };
   attributes?: Record<string, unknown>;
-  events?: Array<{ name: string; attributes?: Record<string, unknown> }>;
+  events?: Array<{ name?: string; attributes?: Record<string, unknown> }>;
 }
 
 export interface OtelSpanProcessorDelegate {
@@ -354,6 +413,12 @@ export class OtelScrubSpanProcessor {
   }
 
   private scrubSpanInPlace(span: MutableOtelSpanLike): void {
+    if (typeof span.name === 'string') {
+      span.name = this.vault.scrubText(span.name);
+    }
+    if (span.status && typeof span.status.message === 'string') {
+      span.status.message = this.vault.scrubText(span.status.message);
+    }
     if (span.attributes && typeof span.attributes === 'object') {
       for (const [k, v] of Object.entries(span.attributes)) {
         span.attributes[k] = this.vault.scrubValue(v);
@@ -361,6 +426,9 @@ export class OtelScrubSpanProcessor {
     }
     if (Array.isArray(span.events)) {
       for (const ev of span.events) {
+        if (typeof ev.name === 'string') {
+          ev.name = this.vault.scrubText(ev.name);
+        }
         if (ev.attributes && typeof ev.attributes === 'object') {
           for (const [k, v] of Object.entries(ev.attributes)) {
             ev.attributes[k] = this.vault.scrubValue(v);

@@ -1,6 +1,6 @@
 {
   "name": "otel-scrub",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency deterministic, reversible AES-256-GCM vault-backed PII and secret scrubber for unstructured LLM prompts, MCP JSON-RPC payloads, and OpenTelemetry gen_ai.* traces with streaming SSE token rehydration.",
   "license": "MIT",
   "author": "vovanmix",
@@ -18,7 +18,8 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "llms.txt"
   ],
   "engines": {
     "node": ">=18.18.0"
@@ -54,5 +55,8 @@
     "@types/node": "^22.13.10",
     "typescript": "^5.8.2",
     "esbuild": "^0.25.1"
+  },
+  "bin": {
+    "otel-scrub": "dist/cli.js"
   }
 }
