@@ -47,7 +47,7 @@ def aes256_gcm_encrypt(key: bytes, iv: bytes, plaintext: bytes) -> tuple[bytes, 
         raise ValueError("AES-256-GCM requires 32-byte key and 12-byte IV.")
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore[import-not-found]
-        combined = AESGCM(key).encrypt(iv, plaintext, None)
+        combined = bytes(AESGCM(key).encrypt(iv, plaintext, None))
         return combined[:-16], combined[-16:]
     except ImportError:
         pass
@@ -89,7 +89,7 @@ def aes256_gcm_decrypt(key: bytes, iv: bytes, ciphertext: bytes, tag: bytes) -> 
         raise ValueError("AES-256-GCM requires 32-byte key, 12-byte IV, and 16-byte tag.")
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore[import-not-found]
-        return AESGCM(key).decrypt(iv, ciphertext + tag, None)
+        return bytes(AESGCM(key).decrypt(iv, ciphertext + tag, None))
     except ImportError:
         pass
     except Exception as exc:
