@@ -64,7 +64,7 @@ _PATTERNS: list[tuple[str, str, re.Pattern[str], Callable[[str], bool] | None]] 
     (
         "SECRET",
         "BEARER",
-        re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b", re.IGNORECASE),
+        re.compile(r"\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{16,}|Basic\s+[A-Za-z0-9+/=]{12,})\b", re.IGNORECASE),
         None,
     ),
     (
@@ -100,6 +100,29 @@ class ScrubVault:
     @property
     def key(self) -> bytes:
         return self._key
+
+    def size(self) -> int:
+        return len(self._token_to_raw)
+
+    def scan_text(self, text: str) -> list[dict[str, Any]]:
+        scrubbed = self.scrub_text(text)
+        counts: dict[str, int] = {}
+        for m in _PLACEHOLDER_RE.finditer(scrubbed):
+            tok = m.group(0)
+            counts[tok] = counts.get(tok, 0) + 1
+        findings: list[dict[str, Any]] = []
+        for placeholder, count in counts.items():
+            pm = re.fullmatch(r"<<(SECRET|PII):([A-Z0-9_]+)_\d+>>", placeholder)
+            if pm:
+                findings.append(
+                    {
+                        "prefix": pm.group(1),
+                        "category": pm.group(2),
+                        "placeholder": placeholder,
+                        "count": count,
+                    }
+                )
+        return findings
 
     def _assign(self, prefix: str, category: str, raw_val: str) -> str:
         digest = hmac.new(self._key, f"{category}\0{raw_val}".encode("utf-8"), hashlib.sha256).hexdigest()
@@ -186,15 +209,23 @@ class ScrubVault:
             raise ValueError("Unsupported vault envelope.")
         if len(key) != 32:
             raise ValueError("ScrubVault key must be 32 bytes.")
-        iv = base64.b64decode(envelope["iv"])
-        tag = base64.b64decode(envelope["tag"])
+        for field in ("iv", "tag", "ciphertext"):
+            if field not in envelope or not isinstance(envelope[field], str):
+                raise ValueError(f"Missing or invalid vault envelope field: {field}.")
+        try:
+            iv = base64.b64decode(envelope["iv"], validate=True)
+            tag = base64.b64decode(envelope["tag"], validate=True)
+            ct = base64.b64decode(envelope["ciphertext"], validate=True)
+        except Exception as exc:
+            raise ValueError("Invalid base64 encoding in vault envelope.") from exc
         if len(iv) != 12:
             raise ValueError(f"Invalid AES-256-GCM IV length: expected 12 bytes, got {len(iv)}.")
         if len(tag) != 16:
             raise ValueError(f"Invalid AES-256-GCM auth tag length: expected 16 bytes, got {len(tag)}.")
-        ct = base64.b64decode(envelope["ciphertext"])
         raw_json = aes256_gcm_decrypt(key, iv, ct, tag).decode("utf-8")
         parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("entries"), list) or not isinstance(parsed.get("counters"), list):
+            raise ValueError("Invalid decrypted vault payload structure.")
         vault = cls(key=key)
         for cat, cnt in parsed["counters"]:
             vault._counters[str(cat)] = int(cnt)
@@ -261,14 +292,26 @@ class OtelScrubSpanProcessor:
         self.delegate = delegate
 
     def _scrub_span(self, span: Any) -> None:
-        attrs = getattr(span, "_attributes", None) or getattr(span, "attributes", None)
+        name = getattr(span, "_name", None)
+        if isinstance(name, str):
+            try:
+                setattr(span, "_name", self.vault.scrub_text(name))
+            except AttributeError:
+                pass
+        attrs = getattr(span, "_attributes", None)
+        if attrs is None:
+            attrs = getattr(span, "attributes", None)
         if isinstance(attrs, dict):
             for k in list(attrs.keys()):
                 attrs[k] = self.vault.scrub_value(attrs[k])
-        events = getattr(span, "_events", None) or getattr(span, "events", None)
+        events = getattr(span, "_events", None)
+        if events is None:
+            events = getattr(span, "events", None)
         if isinstance(events, (list, tuple)):
             for ev in events:
-                ev_attrs = getattr(ev, "_attributes", None) or getattr(ev, "attributes", None)
+                ev_attrs = getattr(ev, "_attributes", None)
+                if ev_attrs is None:
+                    ev_attrs = getattr(ev, "attributes", None)
                 if isinstance(ev_attrs, dict):
                     for k in list(ev_attrs.keys()):
                         ev_attrs[k] = self.vault.scrub_value(ev_attrs[k])

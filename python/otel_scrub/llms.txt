@@ -1,0 +1,22 @@
+# otel-scrub
+
+Zero-dependency deterministic, reversible AES-256-GCM vault-backed PII & secret scrubber for LLM prompts, MCP JSON-RPC payloads, and OpenTelemetry spans/logs (TypeScript + Python).
+
+## Install
+- Node/TS: `npm install otel-scrub`
+- Python: `pip install otel-scrub`
+
+## CLI (Agent & CI Friendly)
+- `otel-scrub scrub [file] [--json] [--include-ips]` — Scrubs file or stdin; outputs redacted text (or JSON `{ scrubbed, findings, count }`).
+- `otel-scrub scan [file] [--json] [--include-ips]` — Reports detected PII/secret categories & counts without printing raw secrets.
+- `otel-scrub check [file] [--json] [--include-ips]` — Same as `scan`, exits `1` if any leak is detected (`0` if clean, `2` on usage error).
+
+## Key TypeScript Exports (`import { ... } from 'otel-scrub'`)
+- `ScrubVault({ key?, includeIpAddresses? })`:
+  - `scrubText(input)` / `rehydrateText(scrubbed)`
+  - `scrubValue(obj)` / `rehydrateValue(obj)` — Cycle-safe (`WeakMap`), preserves `Error` (scrubs `message` & `stack`), `Date`, `URL`, `RegExp`, `Buffer`.
+  - `scanText(input)` — Returns `{ category, prefix, placeholder, count }[]`.
+  - `exportEncrypted()` / `ScrubVault.importEncrypted(envelope, key)` — AES-256-GCM portable vault.
+  - `createStreamingRehydrator()` — Buffers partial `<<PII:...>>` / `<<SECRET:...>>` placeholders split across SSE chunks.
+- `OtelScrubSpanProcessor(vault, delegate?)` — Scrubs `span.name`, `span.status.message`, `span.attributes`, `ev.name`, and `ev.attributes` in place.
+- `OtelScrubLogRecordProcessor(vault, delegate?)` — Scrubs log `body` and `attributes`.

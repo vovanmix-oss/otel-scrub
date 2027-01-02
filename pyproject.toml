@@ -33,4 +33,4 @@ Issues = "https://github.com/vovanmix-oss/otel-scrub/issues"
 where = ["python"]
 
 [tool.setuptools.package-data]
-otel_scrub = ["py.typed"]
+otel_scrub = ["py.typed", "llms.txt"]

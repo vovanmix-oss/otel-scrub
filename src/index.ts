@@ -80,7 +80,7 @@ const PATTERNS: readonly PatternSpec[] = [
   {
     category: 'BEARER',
     prefix: 'SECRET',
-    regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi,
+    regex: /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{16,}|Basic\s+[A-Za-z0-9+/=]{12,})\b/gi,
   },
   {
     category: 'EMAIL',
@@ -286,6 +286,14 @@ export class ScrubVault {
     if (key.length !== 32) {
       throw new Error('ScrubVault key must be exactly 32 bytes for AES-256-GCM.');
     }
+    const b64Re = /^[A-Za-z0-9+/]*={0,2}$/;
+    if (
+      typeof envelope.iv !== 'string' || !b64Re.test(envelope.iv) ||
+      typeof envelope.tag !== 'string' || !b64Re.test(envelope.tag) ||
+      typeof envelope.ciphertext !== 'string' || !b64Re.test(envelope.ciphertext)
+    ) {
+      throw new Error('Invalid base64 encoding in vault envelope.');
+    }
     const iv = Buffer.from(envelope.iv, 'base64');
     const tag = Buffer.from(envelope.tag, 'base64');
     if (iv.length !== 12) {
@@ -302,6 +310,9 @@ export class ScrubVault {
       entries: [string, string][];
       counters: [EntityCategory, number][];
     };
+    if (!parsed || !Array.isArray(parsed.entries) || !Array.isArray(parsed.counters)) {
+      throw new Error('Invalid decrypted vault payload structure.');
+    }
 
     const vault = new ScrubVault({ ...options, key });
     for (const [cat, cnt] of parsed.counters) {

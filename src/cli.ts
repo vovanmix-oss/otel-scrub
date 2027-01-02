@@ -93,6 +93,11 @@ function main(): void {
 try {
   main();
 } catch (err) {
-  process.stderr.write(`otel-scrub error: ${err instanceof Error ? err.message : String(err)}\n`);
+  const message = err instanceof Error ? err.message : String(err);
+  if (process.argv.includes('--json')) {
+    process.stdout.write(JSON.stringify({ error: message, exitCode: 2 }, null, 2) + '\n');
+  } else {
+    process.stderr.write(`otel-scrub error: ${message}\n`);
+  }
   process.exit(2);
 }
